@@ -155,7 +155,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") togglePop(fa
 async function callGemini(prompt) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
-  const model = c.model || "gemini-2.5-flash", ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  const model = c.model || "gemini-3.8-flash", ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   const generationConfig = { responseMimeType: "application/json" };
   if (model.includes("flash")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
   let res, data;
