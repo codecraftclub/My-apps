@@ -155,7 +155,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") togglePop(fa
 async function callGemini(prompt) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
-  const model = c.model || "gemini-3.8-flash", ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  const model = c.model || "gemini-2.5-flash", ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   const generationConfig = { responseMimeType: "application/json" };
   if (model.includes("flash")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
   let res, data;
@@ -169,7 +169,7 @@ async function callGemini(prompt) {
   } catch (e) {
     throw new Error(e.name === "AbortError" ? "Taking too long. Check your internet connection and try again." : "Could not reach Gemini. Check your internet connection.");
   } finally { clearTimeout(timer); }
-  if (!res.ok) throw new Error(data?.error?.message || "Gemini API error");
+  if (!res.ok) throw new Error(`${res.status}: ${data?.error?.message || "Gemini API error"}`);
   return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
 }
 
@@ -206,13 +206,19 @@ Message: ${text}`;
       setEntries([{ id: Date.now().toString(), text: r.note || text, category, date: today, done: false }, ...getEntries()]);
       $("input").value = "";
       status(r.reply || `Saved under ${category}.`, "ok");
-      render();
+      filter = "ALL"; render();
     } else {
       lastReply = r.reply || "വിവരങ്ങൾ കണ്ടെത്താനായില്ല.";
       $("replyText").textContent = lastReply; $("reply").hidden = false; status("");
     }
     if (viaVoice) speak(r.reply);
-  } catch (err) { status(err.message.includes("JSON") ? "Could not understand the reply. Try again." : err.message, "err"); }
+  } catch (err) {
+    const msg = err.message.includes("JSON") ? "Could not understand the AI reply." : err.message;
+    if (/(\?|ആണോ|ഉണ്ടോ)\s*$/.test(text)) { status(msg, "err"); return; }
+    setEntries([{ id: Date.now().toString(), text, category: "General Notes", date: today, done: false }, ...getEntries()]);
+    $("input").value = ""; filter = "ALL"; render();
+    status(`Saved under General Notes. AI unavailable: ${msg}`, "err");
+  }
 }
 $("send").onclick = () => handleSend(false);
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(false); } });
