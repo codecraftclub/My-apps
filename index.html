@@ -119,6 +119,7 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
 <script>
 const DATA_KEY = "aura_assistant_entries_v2", CFG_KEY = "aura_assistant_cfg_v2";
 const CATS = ["Reminders","To-Do","Shopping","Office & Field","Measurements & Sizes","Personal","General Notes"];
+const MODEL = "gemini-3.8-flash";
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 const ICON = {
@@ -155,9 +156,9 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") togglePop(fa
 async function callGemini(prompt) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
-  const model = c.model || "gemini-2.5-flash", ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  const model = MODEL, ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
   const generationConfig = { responseMimeType: "application/json" };
-  if (model.includes("flash")) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  generationConfig.thinkingConfig = { thinkingLevel: "low" };
   let res, data;
   try {
     res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
