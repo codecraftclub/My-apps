@@ -3,7 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Personal Assistant</title>
+<title>My Personal Assistant</title>
+<meta name="theme-color" content="#1d4ed8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="My Assistant">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icons/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Noto+Sans+Malayalam:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -53,6 +61,8 @@ input[type=password]{border:1px solid var(--line);border-radius:8px;padding:8px 
 .status.live::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--danger);animation:blink 1s infinite}
 @media (prefers-reduced-motion:reduce){.mic.live,.status.busy::before,.status.live::before{animation:none}}
 .attach{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attach[hidden]{display:none}.attach img{height:56px;max-width:50%;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px}.srow .status{flex:1}
+.stop{margin-top:8px;border:1px solid var(--line);background:var(--surf);border-radius:8px;padding:4px 14px;font-size:.82rem;font-weight:600;color:var(--danger)}.stop[hidden]{display:none}
 .status{min-height:20px;margin:8px 0 0;font-size:.84rem;color:var(--mute)}
 .status.ok{color:var(--ok)}.status.err{color:var(--danger)}
 
@@ -72,7 +82,7 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
 .entry .body{flex:1;min-width:0}
 .meta{font-size:.76rem;color:var(--mute);margin-bottom:2px}
 .meta b{color:var(--acc);font-weight:600;margin-right:8px}
-.txt{word-break:break-word}
+.txt{word-break:break-word;white-space:pre-wrap}
 .entry.done .txt{text-decoration:line-through;color:var(--mute)}
 .ctl{display:flex;gap:4px;align-items:flex-start}
 .ctl button{width:30px;height:30px;border:0;background:none;color:var(--mute);border-radius:6px;display:inline-flex;align-items:center;justify-content:center}
@@ -83,7 +93,7 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
 <body>
 <header>
   <div class="bar">
-    <h1>Personal Assistant</h1>
+    <h1>My Personal Assistant</h1>
     <div class="tools">
       <button type="button" class="ibtn" id="exportBtn" aria-label="Export backup"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg></button>
       <div class="keywrap">
@@ -119,7 +129,7 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
       <div id="replyText"></div>
     </div>
   </section>
-  <p class="status" id="status" role="status"></p>
+  <div class="srow"><p class="status" id="status" role="status"></p><button type="button" class="stop" id="stop" hidden>Stop</button></div>
 
   <h2>Saved</h2>
   <div class="chips" id="chips"></div>
@@ -145,7 +155,9 @@ let filter = "ALL", lastReply = "";
 const getCfg = () => { try { return JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch { return {}; } };
 const getEntries = () => { try { return JSON.parse(localStorage.getItem(DATA_KEY)) || []; } catch { return []; } };
 const setEntries = l => { try { localStorage.setItem(DATA_KEY, JSON.stringify(l)); } catch { status("Could not save to this browser.", "err"); } };
-function status(msg, type = "") { const s = $("status"); s.textContent = msg; s.className = "status " + type; }
+let abortAll = null;
+function status(msg, type = "") { const s = $("status"); s.textContent = msg; s.className = "status " + type; $("stop").hidden = type !== "busy"; }
+$("stop").onclick = () => { if (abortAll) abortAll.abort(); speechSynthesis.cancel(); };
 
 /* API key */
 function refreshKeyDot() { $("keyBtn").classList.toggle("set", !!getCfg().apiKey); }
@@ -165,8 +177,9 @@ document.addEventListener("click", e => { if (!e.target.closest(".keywrap")) tog
 document.addEventListener("keydown", e => { if (e.key === "Escape") togglePop(false); });
 
 /* Gemini */
-async function gem(key, model, prompt, ms, image) {
+async function gem(key, model, prompt, ms, image, outer) {
   const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
+  if (outer) outer.addEventListener("abort", () => ctl.abort(), { once: true });
   const generationConfig = { responseMimeType: "application/json" };
   generationConfig.thinkingConfig = model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "low" };
   let res, data;
@@ -178,6 +191,7 @@ async function gem(key, model, prompt, ms, image) {
     });
     data = await res.json();
   } catch (e) {
+    if (outer && outer.aborted) { const er = new Error("Stopped."); er.stopped = true; throw er; }
     throw new Error(e.name === "AbortError" ? `no response in ${ms / 1000}s` : "network blocked or offline");
   } finally { clearTimeout(timer); }
   if (!res.ok) {
@@ -193,18 +207,21 @@ async function gem(key, model, prompt, ms, image) {
 async function callGemini(prompt, image, quiet) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
+  const run = new AbortController(), stopped = () => { const er = new Error("Stopped."); er.stopped = true; return er; };
+  if (!quiet) abortAll = run;
   let last = null;
   for (const m of MODELS) {
     if ((blocked[m] || 0) > Date.now()) { last = last || new Error("limit reached, try again later"); continue; }
     for (let i = 0; i < 2; i++) {
-      try { return await gem(c.apiKey, m, prompt, image ? 30000 : 20000, image); }
+      try { return await gem(c.apiKey, m, prompt, image ? 30000 : 20000, image, run.signal); }
       catch (e) {
         last = e;
-        if (e.fatal) throw e;
+        if (e.fatal || e.stopped) throw e;
         if (e.quota) { blocked[m] = Date.now() + (e.daily ? 3600000 : 60000); break; }
         if (!e.busy) break;
         if (!quiet) status("Gemini is busy, retrying…", "busy");
         await sleep(1500 * (i + 1));
+        if (run.signal.aborted) throw stopped();
       }
     }
   }
@@ -296,6 +313,7 @@ Message: ${text}`;
     if (viaVoice) speak(r.reply);
     fixPending();
   } catch (err) {
+    if (err.stopped) { status("Stopped.", ""); return; }
     const msg = err.message.includes("JSON") ? "Could not understand the AI reply." : err.message;
     if (/(\?|ആണോ|ഉണ്ടോ)\s*$/.test(text)) {
       const hits = localSearch(text);
@@ -312,7 +330,7 @@ Message: ${text}`;
 }
 $("send").onclick = () => handleSend(false);
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(false); } });
-$("listenBtn").onclick = () => speak(lastReply);
+$("listenBtn").onclick = () => { if (window.speechSynthesis && speechSynthesis.speaking) speechSynthesis.cancel(); else speak(lastReply); };
 
 /* Image + optional spoken/typed text, sent together */
 function toJpeg(file) {
@@ -343,8 +361,8 @@ async function pickImage(e) {
 async function handleImage(data, text, viaVoice) {
   status("Reading the image…", "busy"); $("reply").hidden = true;
   const ctx = text ? `\nThe user also said: "${text}". If this is a question about the image, answer it in "reply" and return "entries" as an empty list. Otherwise use it as extra context for the notes.` : "";
-  const prompt = `The image contains notes or study material (Malayalam, English or mixed). Read all the text accurately and keep the original language. Turn it into short separate entries: one entry per word pair, synonym, antonym, fact, question with its answer, or line, for example "Abundant — Scarce (antonym)". Copy each word exactly as written. If a heading says Antonyms, Synonyms or Meanings, add that label in brackets. Pick the best category for each from: ${CATS.join(", ")}.${ctx}
-Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one short sentence in the language of the notes: how many entries were saved, or the answer if the user asked a question"}.`;
+  const prompt = `The image contains notes or study material (Malayalam, English or mixed). Read all the text accurately and keep the original language. Combine everything in the image into ONE single entry: put the heading or topic on the first line, then each point on its own line, in the same order as the image. Copy each word exactly as written, and never put English letters inside a Malayalam word. Pick the best category for each from: ${CATS.join(", ")}.${ctx}
+Return only JSON with exactly one entry: {"entries":[{"category":"...","note":"..."}],"reply":"the answer if the user asked a question, otherwise an empty string"}.`;
   try {
     const raw = await callGemini(prompt, data);
     const r = JSON.parse(raw.replace(/^```json|```$/g, "").trim());
@@ -354,10 +372,11 @@ Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one shor
       status("No text found in the image.", "err"); return;
     }
     const date = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }), t = Date.now();
-    setEntries([...list.map((e, i) => ({ id: `${t}-${i}`, text: String(e.note), category: CATS.includes(e.category) ? e.category : "Study Notes", date, done: false })), ...getEntries()]);
+    const one = { id: String(t), text: list.map(e => String(e.note).trim()).join("\n"), category: CATS.includes(list[0].category) ? list[0].category : "Study Notes", date, done: false };
+    setEntries([one, ...getEntries()]);
     setImg(null); $("input").value = ""; filter = "ALL"; render();
-    status(r.reply || `${list.length} entries saved.`, "ok");
-  } catch (err) { status(err.message.includes("JSON") ? "Could not read the image reply. Try again." : err.message, "err"); }
+    status("Saved as one note.", "ok");
+  } catch (err) { status(err.message.includes("JSON") ? "Could not read the image reply. Try again." : err.message, err.stopped ? "" : "err"); }
 }
 $("img").onclick = () => $("file").click();
 $("cam").onclick = () => $("camFile").click();
@@ -442,6 +461,7 @@ refreshKeyDot();
 render();
 fixPending();
 window.addEventListener("online", fixPending);
+if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
 </script>
 </body>
 </html>
