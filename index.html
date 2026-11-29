@@ -52,6 +52,7 @@ input[type=password]{border:1px solid var(--line);border-radius:8px;padding:8px 
 .status.live{color:var(--danger)}
 .status.live::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--danger);animation:blink 1s infinite}
 @media (prefers-reduced-motion:reduce){.mic.live,.status.busy::before,.status.live::before{animation:none}}
+.attach{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attach[hidden]{display:none}.attach img{height:56px;max-width:50%;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
 .status{min-height:20px;margin:8px 0 0;font-size:.84rem;color:var(--mute)}
 .status.ok{color:var(--ok)}.status.err{color:var(--danger)}
 
@@ -101,8 +102,11 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
 <main>
   <section class="card compose">
     <textarea id="input" aria-label="Message"></textarea>
+    <div class="attach" id="attach" hidden><img id="thumb" alt=""><button type="button" class="ibtn" id="rmImg" aria-label="Remove image"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="foot">
       <div class="acts">
+        <button type="button" class="mic" id="cam" aria-label="Take photo"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+        <input type="file" id="camFile" accept="image/*" capture="environment" hidden>
         <button type="button" class="mic" id="img" aria-label="Add from image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/></svg></button>
         <input type="file" id="file" accept="image/*" hidden>
         <button type="button" class="mic" id="mic" aria-label="Voice input"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg></button>
@@ -125,7 +129,8 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
 <script>
 const DATA_KEY = "aura_assistant_entries_v2", CFG_KEY = "aura_assistant_cfg_v2";
 const CATS = ["Reminders","To-Do","Shopping","Office & Field","Measurements & Sizes","Personal","Study Notes","General Notes"];
-const MODELS = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const blocked = {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, m => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
@@ -176,8 +181,10 @@ async function gem(key, model, prompt, ms, image) {
     throw new Error(e.name === "AbortError" ? `no response in ${ms / 1000}s` : "network blocked or offline");
   } finally { clearTimeout(timer); }
   if (!res.ok) {
-    const m = data?.error?.message || "error", err = new Error(`${res.status}: ${m}`);
-    err.busy = [429, 500, 503].includes(res.status) || /high demand|overloaded/i.test(m);
+    const m = data?.error?.message || "error", quota = res.status === 429, daily = /per day|perday/i.test(m);
+    const err = new Error(quota ? (daily ? "daily free limit reached" : "too many requests, try again in a minute") : `${res.status}: ${m}`);
+    err.quota = quota; err.daily = daily;
+    err.busy = [500, 503].includes(res.status) || /high demand|overloaded/i.test(m);
     err.fatal = res.status === 401 || res.status === 403 || (res.status === 400 && /API key/i.test(m));
     throw err;
   }
@@ -186,20 +193,22 @@ async function gem(key, model, prompt, ms, image) {
 async function callGemini(prompt, image, quiet) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
-  let last;
+  let last = null;
   for (const m of MODELS) {
+    if ((blocked[m] || 0) > Date.now()) { last = last || new Error("limit reached, try again later"); continue; }
     for (let i = 0; i < 2; i++) {
       try { return await gem(c.apiKey, m, prompt, image ? 30000 : 20000, image); }
       catch (e) {
         last = e;
         if (e.fatal) throw e;
+        if (e.quota) { blocked[m] = Date.now() + (e.daily ? 3600000 : 60000); break; }
         if (!e.busy) break;
         if (!quiet) status("Gemini is busy, retrying…", "busy");
         await sleep(1500 * (i + 1));
       }
     }
   }
-  throw last;
+  throw last || new Error("No model available");
 }
 $("keyTest").onclick = async () => {
   const key = $("keyInput").value.trim() || getCfg().apiKey, out = $("testOut"), lines = [];
@@ -254,6 +263,7 @@ function speak(t) {
 }
 async function handleSend(viaVoice) {
   const text = $("input").value.trim();
+  if (pendingImg) { await handleImage(pendingImg, text, viaVoice); return; }
   if (!text) return;
   $("reply").hidden = true; status("Thinking…", "busy");
   const today = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
@@ -304,7 +314,7 @@ $("send").onclick = () => handleSend(false);
 $("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(false); } });
 $("listenBtn").onclick = () => speak(lastReply);
 
-/* Image to notes (Gemini reads the text in the image) */
+/* Image + optional spoken/typed text, sent together */
 function toJpeg(file) {
   return new Promise((res, rej) => {
     const img = new Image(), url = URL.createObjectURL(file);
@@ -318,24 +328,42 @@ function toJpeg(file) {
     img.src = url;
   });
 }
-async function handleImage(file) {
-  status("Reading the image…", "busy");
+let pendingImg = null;
+function setImg(b64) {
+  pendingImg = b64;
+  $("attach").hidden = !b64;
+  if (b64) $("thumb").src = "data:image/jpeg;base64," + b64;
+}
+async function pickImage(e) {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  try { setImg(await toJpeg(f)); status("Image added. Say or type something about it, or press Send.", ""); }
+  catch (err) { status(err.message, "err"); }
+}
+async function handleImage(data, text, viaVoice) {
+  status("Reading the image…", "busy"); $("reply").hidden = true;
+  const ctx = text ? `\nThe user also said: "${text}". If this is a question about the image, answer it in "reply" and return "entries" as an empty list. Otherwise use it as extra context for the notes.` : "";
+  const prompt = `The image contains notes or study material (Malayalam, English or mixed). Read all the text accurately and keep the original language. Turn it into short separate entries: one entry per word pair, synonym, antonym, fact, question with its answer, or line, for example "Abundant — Scarce (antonym)". Copy each word exactly as written. If a heading says Antonyms, Synonyms or Meanings, add that label in brackets. Pick the best category for each from: ${CATS.join(", ")}.${ctx}
+Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one short sentence in the language of the notes: how many entries were saved, or the answer if the user asked a question"}.`;
   try {
-    const data = await toJpeg(file);
-    const prompt = `The image contains notes (Malayalam, English or mixed). Read all the text accurately and keep the original language. Turn it into short separate entries: one entry per word pair, synonym, antonym, fact or line, for example "Abundant — Scarce (antonym)" or "Happy — Joyful (synonym)". The words may be English, Malayalam or both; copy each word exactly as written. If a heading says Antonyms, Synonyms or Meanings, add that label in brackets. Pick the best category for each from: ${CATS.join(", ")}.
-Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one short sentence saying how many entries were saved, in the language of the notes"}.`;
     const raw = await callGemini(prompt, data);
     const r = JSON.parse(raw.replace(/^```json|```$/g, "").trim());
     const list = (r.entries || []).filter(e => e && e.note);
-    if (!list.length) { status("No text found in the image.", "err"); return; }
+    if (!list.length) {
+      if (r.reply) { lastReply = r.reply; $("replyText").textContent = r.reply; $("reply").hidden = false; status(""); setImg(null); $("input").value = ""; if (viaVoice) speak(r.reply); return; }
+      status("No text found in the image.", "err"); return;
+    }
     const date = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }), t = Date.now();
     setEntries([...list.map((e, i) => ({ id: `${t}-${i}`, text: String(e.note), category: CATS.includes(e.category) ? e.category : "Study Notes", date, done: false })), ...getEntries()]);
-    filter = "ALL"; render();
+    setImg(null); $("input").value = ""; filter = "ALL"; render();
     status(r.reply || `${list.length} entries saved.`, "ok");
   } catch (err) { status(err.message.includes("JSON") ? "Could not read the image reply. Try again." : err.message, "err"); }
 }
 $("img").onclick = () => $("file").click();
-$("file").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) handleImage(f); };
+$("cam").onclick = () => $("camFile").click();
+$("file").onchange = pickImage;
+$("camFile").onchange = pickImage;
+$("rmImg").onclick = () => setImg(null);
 
 /* Voice input: keeps listening through pauses; tap the mic again to stop and send */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
