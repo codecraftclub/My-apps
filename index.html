@@ -183,7 +183,7 @@ async function gem(key, model, prompt, ms, image) {
   }
   return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
 }
-async function callGemini(prompt, image) {
+async function callGemini(prompt, image, quiet) {
   const c = getCfg();
   if (!c.apiKey) { togglePop(true); throw new Error("Add your Gemini API key using the key icon."); }
   let last;
@@ -194,7 +194,7 @@ async function callGemini(prompt, image) {
         last = e;
         if (e.fatal) throw e;
         if (!e.busy) break;
-        status("Gemini is busy, retrying…", "busy");
+        if (!quiet) status("Gemini is busy, retrying…", "busy");
         await sleep(1500 * (i + 1));
       }
     }
@@ -213,6 +213,37 @@ $("keyTest").onclick = async () => {
   }
 };
 
+/* Offline helpers: local category guess, local search, and re-check later with AI */
+const RULES = [
+  ["Study Notes", /അർത്ഥം|വിപരീത|പര്യായ|meaning|synonym|antonym|opposite|—|↔/i],
+  ["Shopping", /വാങ്ങ|buy|shopping|സാധനം|കടയിൽ|ചന്ത/i],
+  ["Measurements & Sizes", /\d\s?(cm|mm|kg|inch|ft|ലിറ്റർ|മീറ്റർ|ഇഞ്ച്|കിലോ)|അളവ്|സൈസ്|size/i],
+  ["Office & Field", /ഓഫീസ്|office|meeting|മീറ്റിംഗ്|site|സൈറ്റ്|client|ക്ലയന്റ്|ഫീൽഡ്|field|ജോലി/i],
+  ["Reminders", /ഓർമ|remind|അലാറം|alarm|appointment|നാളെ|ഇന്ന്|പോണം|പോകണം|മണിക്ക്/i],
+  ["To-Do", /ചെയ്യണം|ചെയ്യുക|todo|to-do|task|finish|complete/i],
+  ["Personal", /ബർത്ത്ഡേ|birthday|ഫാമിലി|family|പാസ്‌വേഡ്|password|ഡോക്ടർ|doctor/i]
+];
+const PAIR = /^[\p{L}\p{M}'’ ]{2,40}\s[-–—=:↔]\s[\p{L}\p{M}'’ ]{2,40}$/u;
+const guessCategory = t => PAIR.test(t.trim()) || /[?？]\s*\S/.test(t) ? "Study Notes" : (RULES.find(([, re]) => re.test(t)) || [])[0] || "General Notes";
+function localSearch(q) {
+  const words = q.toLowerCase().split(/[\s,.?!:;]+/).filter(w => w.length > 1).map(w => w.length > 5 ? w.slice(0, -2) : w);
+  return getEntries().map(e => { const h = `${e.text} ${e.category}`.toLowerCase(); return { e, s: words.filter(w => h.includes(w)).length }; })
+    .filter(x => x.s).sort((a, b) => b.s - a.s).slice(0, 5).map(x => x.e);
+}
+let fixing = false;
+async function fixPending() {
+  const pend = getEntries().filter(e => e.pending);
+  if (fixing || !pend.length) return;
+  fixing = true;
+  try {
+    const raw = await callGemini(`Classify each note into ONE of: ${CATS.join(", ")}. Return only JSON: {"categories":[...]} with one category per note, in the same order.\n` + pend.map((e, i) => `${i + 1}. ${e.text}`).join("\n"), undefined, true);
+    const cats = JSON.parse(raw.replace(/^```json|```$/g, "").trim()).categories || [], map = {};
+    pend.forEach((e, i) => { map[e.id] = CATS.includes(cats[i]) ? cats[i] : e.category; });
+    setEntries(getEntries().map(e => map[e.id] ? { ...e, category: map[e.id], pending: false } : e));
+    render();
+  } catch {} finally { fixing = false; }
+}
+
 /* One input: Gemini decides whether to save or answer */
 function speak(t) {
   if (!t || !("speechSynthesis" in window)) return;
@@ -230,9 +261,10 @@ async function handleSend(viaVoice) {
   const prompt = `You are a concise personal assistant. Today is ${today}. The user writes in Malayalam, English or a mix. Always reply in the same language as the user.
 Decide what the message is:
 - If it gives information, a task, a reminder, a measurement or anything to remember, the action is "save".
-- If it asks a question, the action is "ask".
+- If it asks a question without giving the answer, the action is "ask". A message that contains a question together with its answer (for example "Which gland is in saliva? Salivary amylase") is a study fact the user just learned: the action is "save", and the note keeps the question and the answer together as "Question? Answer".
+- Study facts, vocabulary, meanings, antonyms and synonyms belong to the category "Study Notes".
 Return only JSON: {"action":"save"|"ask","category":"one of: ${CATS.join(", ")}","note":"the message cleaned up for storing","reply":"for save: a very short confirmation; for ask: the answer"}.
-For "ask", answer only from the saved entries below, mention the saved date(s), and say briefly if nothing is found.
+For "ask", answer only from the saved entries below. Give the answer directly in one or two short sentences, mention the saved date only for reminders, tasks or events, and say briefly if nothing matching is saved.
 
 Saved entries:
 ${context}
@@ -252,12 +284,20 @@ Message: ${text}`;
       $("replyText").textContent = lastReply; $("reply").hidden = false; status("");
     }
     if (viaVoice) speak(r.reply);
+    fixPending();
   } catch (err) {
     const msg = err.message.includes("JSON") ? "Could not understand the AI reply." : err.message;
-    if (/(\?|ആണോ|ഉണ്ടോ)\s*$/.test(text)) { status(msg, "err"); return; }
-    setEntries([{ id: Date.now().toString(), text, category: "General Notes", date: today, done: false }, ...getEntries()]);
+    if (/(\?|ആണോ|ഉണ്ടോ)\s*$/.test(text)) {
+      const hits = localSearch(text);
+      lastReply = hits.length ? hits.map(e => `• ${e.text} (${e.category}, ${e.date})`).join("\n") : "ബന്ധപ്പെട്ട കുറിപ്പുകൾ കണ്ടില്ല.";
+      $("replyText").textContent = lastReply; $("reply").hidden = false;
+      status(`AI unavailable (${msg}). Showing matching saved notes.`, "err");
+      return;
+    }
+    const category = guessCategory(text);
+    setEntries([{ id: Date.now().toString(), text, category, date: today, done: false, pending: true }, ...getEntries()]);
     $("input").value = ""; filter = "ALL"; render();
-    status(`Saved under General Notes. AI unavailable: ${msg}`, "err");
+    status(`Saved under ${category}. AI unavailable (${msg}); it will be re-checked later.`, "ok");
   }
 }
 $("send").onclick = () => handleSend(false);
@@ -282,7 +322,7 @@ async function handleImage(file) {
   status("Reading the image…", "busy");
   try {
     const data = await toJpeg(file);
-    const prompt = `The image contains notes (Malayalam, English or mixed). Read all the text accurately and keep the original language. Turn it into short separate entries: one entry per word pair, synonym, antonym, fact or line, for example "വലിയ — ചെറിയ". Pick the best category for each from: ${CATS.join(", ")}.
+    const prompt = `The image contains notes (Malayalam, English or mixed). Read all the text accurately and keep the original language. Turn it into short separate entries: one entry per word pair, synonym, antonym, fact or line, for example "Abundant — Scarce (antonym)" or "Happy — Joyful (synonym)". The words may be English, Malayalam or both; copy each word exactly as written. If a heading says Antonyms, Synonyms or Meanings, add that label in brackets. Pick the best category for each from: ${CATS.join(", ")}.
 Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one short sentence saying how many entries were saved, in the language of the notes"}.`;
     const raw = await callGemini(prompt, data);
     const r = JSON.parse(raw.replace(/^```json|```$/g, "").trim());
@@ -297,24 +337,50 @@ Return only JSON: {"entries":[{"category":"...","note":"..."}],"reply":"one shor
 $("img").onclick = () => $("file").click();
 $("file").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) handleImage(f); };
 
-/* Voice input */
-let rec = null;
-$("mic").onclick = () => {
-  if (rec) {
-    const x = rec;
-    x.stop();
-    $("mic").classList.remove("live"); status("");
-    setTimeout(() => { if (rec === x) { x.abort(); rec = null; } }, 1500);
-    return;
-  }
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { status("Voice input is not supported in this browser.", "err"); return; }
-  const r = new SR(), btn = $("mic"); r.lang = "ml-IN"; r.interimResults = false;
-  rec = r; btn.classList.add("live"); status("Listening… tap the mic to stop", "live");
-  r.onresult = e => { const t = e.results[0][0].transcript, f = $("input"); f.value = f.value ? `${f.value} ${t}` : t; handleSend(true); };
-  r.onerror = e => { btn.classList.remove("live"); rec = null; status(e.error === "not-allowed" ? "Microphone permission was denied." : e.error === "no-speech" ? "I didn't hear anything. Try again." : "Voice input failed. Try again.", "err"); };
-  r.onend = () => { rec = null; btn.classList.remove("live"); if ($("status").classList.contains("live")) status(""); };
+/* Voice input: keeps listening through pauses; tap the mic again to stop and send */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, micOn = false, micTimer = null, micBase = "", pendingSend = false;
+function finish() {
+  clearTimeout(micTimer);
+  $("mic").classList.remove("live");
+  if ($("status").classList.contains("live")) status("");
+  rec = null;
+  if (pendingSend) { pendingSend = false; if ($("input").value.trim()) handleSend(true); }
+}
+function micStop(send) {
+  micOn = false; pendingSend = send; clearTimeout(micTimer);
+  $("mic").classList.remove("live");
+  if (rec) { try { rec.stop(); } catch {} setTimeout(finish, 1200); } else finish();
+}
+function micListen() {
+  const r = new SR(); rec = r; r.lang = "ml-IN"; r.interimResults = true; r.continuous = false;
+  r.onresult = e => {
+    let fin = "", tmp = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) fin += t; else tmp += t;
+    }
+    if (fin) micBase = `${micBase} ${fin}`.trim();
+    $("input").value = `${micBase} ${tmp}`.trim();
+    clearTimeout(micTimer); micTimer = setTimeout(() => micStop(true), 10000);
+  };
+  r.onerror = e => {
+    if (e.error === "no-speech" || e.error === "aborted") return;
+    micOn = false; pendingSend = false;
+    status(e.error === "not-allowed" ? "Microphone permission was denied." : "Voice input failed. Try again.", "err");
+  };
+  r.onend = () => {
+    if (micOn) { try { micListen(); } catch { micStop(false); } } else finish();
+  };
   r.start();
+}
+$("mic").onclick = () => {
+  if (micOn) { micStop(true); return; }
+  if (!SR) { status("Voice input is not supported in this browser.", "err"); return; }
+  micOn = true; micBase = $("input").value.trim();
+  $("mic").classList.add("live"); status("Listening… tap the mic to stop", "live");
+  micTimer = setTimeout(() => micStop(true), 10000);
+  micListen();
 };
 
 /* List */
@@ -346,6 +412,8 @@ $("exportBtn").onclick = () => {
 
 refreshKeyDot();
 render();
+fixPending();
+window.addEventListener("online", fixPending);
 </script>
 </body>
 </html>
