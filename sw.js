@@ -1,5 +1,5 @@
 // Service worker: lets the app open offline. Change CACHE's version number whenever you upload a new index.html.
-const CACHE = "my-assistant-v1";
+const CACHE = "my-assistant-v2";
 const SHELL = ["./", "index.html", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png", "icons/favicon.svg"];
 
 self.addEventListener("install", e => {

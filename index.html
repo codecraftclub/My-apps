@@ -61,8 +61,12 @@ input[type=password]{border:1px solid var(--line);border-radius:8px;padding:8px 
 .status.live::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--danger);animation:blink 1s infinite}
 @media (prefers-reduced-motion:reduce){.mic.live,.status.busy::before,.status.live::before{animation:none}}
 .attach{display:flex;align-items:center;gap:8px;margin-bottom:8px}.attach[hidden]{display:none}.attach img{height:56px;max-width:50%;object-fit:cover;border-radius:8px;border:1px solid var(--line)}
+.sbar{margin-top:24px;border-bottom:1px solid var(--line);display:flex}
+.alltab{border:0;background:none;padding:8px 0 10px;color:var(--mute);font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px}
+.alltab.on{color:var(--ink);border-color:var(--acc)}
+#saved{margin-top:14px}#saved[hidden]{display:none}
 .srow{display:flex;align-items:center;justify-content:space-between;gap:12px}.srow .status{flex:1}
-.stop{margin-top:8px;border:1px solid var(--line);background:var(--surf);border-radius:8px;padding:4px 14px;font-size:.82rem;font-weight:600;color:var(--danger)}.stop[hidden]{display:none}
+.stop{margin-top:6px;width:34px;height:34px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);background:var(--surf);border-radius:8px;color:var(--danger);padding:0}.stop svg{width:16px;height:16px;fill:currentColor;stroke:none}.stop[hidden]{display:none}
 .status{min-height:20px;margin:8px 0 0;font-size:.84rem;color:var(--mute)}
 .status.ok{color:var(--ok)}.status.err{color:var(--danger)}
 
@@ -129,11 +133,13 @@ h2{font-size:.82rem;font-weight:600;color:var(--mute);margin:28px 0 10px}
       <div id="replyText"></div>
     </div>
   </section>
-  <div class="srow"><p class="status" id="status" role="status"></p><button type="button" class="stop" id="stop" hidden>Stop</button></div>
+  <div class="srow"><p class="status" id="status" role="status"></p><button type="button" class="stop" id="stop" aria-label="Stop" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg></button></div>
 
-  <h2>Saved</h2>
-  <div class="chips" id="chips"></div>
-  <div class="card" id="list"></div>
+  <div class="sbar"><button type="button" class="alltab" id="allTab" aria-expanded="false">All</button></div>
+  <div id="saved" hidden>
+    <div class="chips" id="chips"></div>
+    <div class="card" id="list"></div>
+  </div>
 </main>
 
 <script>
@@ -457,6 +463,10 @@ $("exportBtn").onclick = () => {
   URL.revokeObjectURL(url);
 };
 
+$("allTab").onclick = () => {
+  const open = $("saved").hidden;
+  $("saved").hidden = !open; $("allTab").classList.toggle("on", open); $("allTab").setAttribute("aria-expanded", open);
+};
 refreshKeyDot();
 render();
 fixPending();
